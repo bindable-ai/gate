@@ -38,7 +38,7 @@ from bindable_gate.contract.local_track import NO_RESULT
 from bindable_gate.contract.signing import signing_notice
 from bindable_gate.hooks.config import ConfigError, HookConfig
 from bindable_gate.hooks.copilot_cli import Pending
-from bindable_gate.hooks.core import Call, Deny, HookGate
+from bindable_gate.hooks.core import UNMATCHED, Call, Deny, HookGate
 from bindable_gate.library.payload import named_fields
 
 #: What one hook event is answered with: the exit code, standard output and
@@ -164,7 +164,7 @@ def handle(spec: Spec, event: Mapping[str, Any], gate: HookGate) -> Answer:
             except ValueError:
                 key = ""
         # No match is reported as a gap by the core: no Receipt was kept for it.
-        gate.after(Call(cli=spec.cli, tool_name=tool_name, tool_use_id=key or f"unmatched-{uuid.uuid4().hex}",
+        gate.after(Call(cli=spec.cli, tool_name=tool_name, tool_use_id=key or f"{UNMATCHED}{uuid.uuid4().hex}",
                         payload=payload, session_id=session, result=event.get(spec.result_field, NO_RESULT)))
     elif name in spec.ending:
         gate.sweep(session)

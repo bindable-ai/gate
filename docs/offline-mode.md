@@ -71,15 +71,21 @@ bindable-gate offline verify                # recompute an agent's offline recor
 
 Each action that runs while Bindable is unreachable becomes an **offline
 record**: *not reviewed, ran while Bindable was unreachable*. It is kept on
-your computer, one chain per Gate, in
-`~/.bindable/offline/<agent>/records-<gate>.jsonl` (`BINDABLE_OFFLINE_DIR`
-moves the folder).
+your computer, one chain per client (Claude Code, Codex CLI, the Library Gate
+and so on), in `~/.bindable/offline/<agent>/records-<gate>.jsonl`
+(`BINDABLE_OFFLINE_DIR` moves the folder).
 
-**Use one Gate credential per computer.** Bindable keeps one chain for each
-Gate and agent, and each computer writes its own. If the same Gate credential
-serves the same agent on two computers, Bindable takes the first computer's
-records and refuses the second's, which then stay on that computer. Give each
-computer its own Gate.
+**Each client on each computer has its own chain.** Every upload names its
+chain with `chain`:
+
+- `client`: which client keeps it, such as `claude-code`;
+- `instance`: a random id the Gate makes once for that client on that
+  computer, kept in `~/.bindable/offline/instances.json`.
+
+So two clients, or two computers, can use one Gate credential for the same
+agent, and Bindable takes the records of each. Do not copy
+`~/.bindable/offline` to another computer: both would then write to one chain,
+and Bindable refuses the second one's records.
 
 An offline record carries:
 
@@ -110,9 +116,15 @@ answers `ran_offline`.
 ## When Bindable is back
 
 The Gate checks again, waiting longer each time it is still unreachable (5
-seconds, then 15, 30, 60, 120, and every 5 minutes after that). When Bindable
-answers, the Gate reviews every action again at once, sends the offline
-records to your agent's Track (one offline period to a request), and says:
+seconds, then 15, 30, 60, 120, and every 5 minutes after that). The check
+carries no credential. When Bindable answers it, the Gate sends the next
+action for review. The outage ends when a review is answered. Until then it is
+the same outage: if you accepted, you stay accepted, and the 10 minutes do not
+start again. So if Bindable answers but its reviews still fail, nothing
+changes for you.
+
+When a review is answered, the Gate reviews every action again, sends the
+offline records to your agent's Track (one offline period to a request), and says:
 
 *Bindable is reachable and your agent's actions are being reviewed again. 3
 offline records sent to the Track.* (With one record: *1 offline record sent
@@ -120,6 +132,30 @@ to the Track.*)
 
 If Bindable does not take the records yet, the Gate keeps them, says so, and
 sends them again later. A record is never deleted from your computer.
+
+### Records Bindable refuses for good
+
+Some refusals do not clear by sending the same records again, for example when
+the records do not continue the chain Bindable holds. The Gate then says once,
+with Bindable's reason:
+
+*Bindable refused 2 offline records for good (offline_chain_not_continued), so
+the Track will not show them. They are kept on this machine in
+~/.bindable/offline/<agent> and will not be sent again. Later records are still
+sent.*
+
+- The refused records move, unchanged, to `refused-<gate>.jsonl` in that
+  folder. One refused record refuses its whole request, which holds the
+  records of one offline period, at most 500.
+- Records still waiting are linked to the last record Bindable took, and
+  signed again if they were signed, so they can be sent. Nothing else in them
+  changes.
+- `bindable-gate offline status` counts the refused records.
+
+With `offline_chain_not_authorized`, this Gate's authority for the agent was
+revoked before the client had a chain, and a revoked Gate cannot begin one. The
+Gate's line then ends: *This Gate's authority for this agent was revoked: later
+records are refused too, unless it is given authority again.*
 
 ## Where the Gate says it
 

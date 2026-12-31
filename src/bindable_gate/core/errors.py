@@ -132,6 +132,8 @@ class TrackpointNotRecorded(GateError):
         self.receipt_id = receipt_id
         self.action_result = action_result
         self.detail = detail
+        #: The HTTP status of the refusal, or ``None`` when nothing answered.
+        self.status: int | None = None
 
 
 class TrackpointContradiction(GateError):

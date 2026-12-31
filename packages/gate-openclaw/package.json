@@ -1,6 +1,6 @@
 {
   "name": "@bindable-ai/gate-openclaw",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The Bindable Gate for OpenClaw: every tool call, built-in and MCP, reviewed by Bindable before it runs.",
   "license": "Apache-2.0",
   "type": "module",
@@ -41,6 +41,6 @@
     "prepack": "npm run build"
   },
   "devDependencies": {
-    "@bindable-ai/gate": "0.1.0"
+    "@bindable-ai/gate": "0.1.1"
   }
 }

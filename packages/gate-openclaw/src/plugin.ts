@@ -36,7 +36,7 @@ import {
 import type { AfterToolCallEvent, BeforeToolCallEvent, BeforeToolCallResult, PluginApi, PluginEntry, ToolContext } from "./openclaw.js";
 
 export const PLUGIN_ID = "bindable-gate";
-export const PLUGIN_VERSION = "0.1.0";
+export const PLUGIN_VERSION = "0.1.1";
 export const GATE_VERSION = `gate-openclaw/${PLUGIN_VERSION}`;
 
 /** What OpenClaw waits on `before_tool_call`; the Gate's own deadline is under it. */

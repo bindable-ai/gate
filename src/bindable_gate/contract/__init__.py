@@ -6,7 +6,8 @@ What is here is written once and matches ``@bindable-ai/gate`` byte for byte:
 - ``kinds``: the ``gate_kind`` each form is, and the one switch that decides
   what a report carries while the platform takes only the older values.
 - ``canonical``: RFC 8785 canonical JSON, from the maintained ``rfc8785``
-  library, and SHA-256 over it.
+  library, and SHA-256 over it: the local Track's, and the digest of an
+  action's result that a report may carry.
 - ``agent``: the agent's identity, its did:webvh DID, and nothing else.
 - ``signing``: the agent key and the signature a Proposal carries.
 - ``local_track``: the hash-chained record a Gate keeps when it has no Gate

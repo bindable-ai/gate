@@ -37,7 +37,7 @@ openclaw plugins enable bindable-gate
 ```
 
 To install from a tarball, run
-`openclaw plugins install ./bindable-ai-gate-openclaw-0.1.0.tgz`. In a
+`openclaw plugins install ./bindable-ai-gate-openclaw-0.1.1.tgz`. In a
 non-interactive install, add `--force --accept-capabilities`, after you have
 reviewed the plugin. It declares three hooks: `before_tool_call`,
 `after_tool_call` and `gateway_stop`. The archive carries everything the

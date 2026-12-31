@@ -2,8 +2,8 @@
 """ActionGateProxy — the Bindable Action Gate for MCP.
 
 The Gate sits between an MCP client (our stdio) and one downstream MCP tool
-server (a spawned subprocess). It evaluates nothing: no rules, no Verdicts,
-no cryptography live here — the hosted Action Review decides, and this
+server (a spawned subprocess). It evaluates nothing: no rules and no
+Verdicts live here — the hosted Action Review decides, and this
 enforces what it decided. MCP stdio traffic is newline-delimited JSON-RPC.
 Non-gated traffic (initialize, tools/list, notifications, responses) is
 relayed byte-for-byte untouched, so the Gate contributes no tools of its

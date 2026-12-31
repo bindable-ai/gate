@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bindable-gate"
-version = "0.4.1"
+version = "0.4.2"
 description = "Bindable Gate: every tool call your agent makes is reviewed by Bindable before it runs"
 readme = "README.pypi.md"
 license = "Apache-2.0"
@@ -13,7 +13,6 @@ license-files = ["LICENSE"]
 authors = [{ name = "Bindable AI LLC" }]
 requires-python = ">=3.11"
 dependencies = [
-    "bindable>=0.1.4",
     "mcp",
     # Declared because core/client.py, mcp/receipts.py, mcp/trackpoint.py,
     # mcp/proxy.py and library/gate.py import it directly. A direct import on a

@@ -61,6 +61,9 @@ class EnforcementReport:
     times and the two identifying fields are all required. What the earlier shape
     carried and this does not — a ``decision``, a ``gate_runner``, a Gate-minted
     ``trackpoint_id``, an ``action_result`` object — the platform has no field for.
+
+    ``action_result_digest`` is the hosted Gate's. The local MCP Gate reports as
+    soon as the call is forwarded, before there is a result, and leaves it None.
     """
 
     receipt_id: str
@@ -69,6 +72,7 @@ class EnforcementReport:
     enforced_at: str
     gate_version: str
     gate_kind: str = GATE_KIND
+    action_result_digest: str | None = None
 
 
 class TrackpointReporter:
@@ -136,13 +140,14 @@ class TrackpointReporter:
             report = await self._queue.get()
             try:
                 await asyncio.to_thread(
-                    self._gate.report,
+                    self._gate._send_report,
                     {"receipt_id": report.receipt_id},
                     outcome=report.outcome,
                     proposed_at=report.proposed_at,
                     enforced_at=report.enforced_at,
                     gate_kind=report.gate_kind,
                     gate_version=report.gate_version,
+                    action_result_digest=report.action_result_digest,
                 )
             except asyncio.CancelledError:  # pragma: no cover - shutdown
                 raise

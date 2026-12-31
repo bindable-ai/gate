@@ -15,9 +15,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
-from bindable.decision import BLOCKED, RELEASED
-
 from bindable_gate.contract.kinds import LIBRARY, report_gate_kind
+from bindable_gate.core.derivation import BLOCKED, RELEASED
 from bindable_gate.library._clock import now
 
 #: What this Gate reports as ``gate_kind``: the Library Gate is ``library``

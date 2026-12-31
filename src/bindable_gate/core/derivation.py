@@ -1,12 +1,13 @@
 # bindable-gate/src/bindable_gate/core/derivation.py
-"""The released/blocked rule — borrowed, never re-implemented.
-
-The rule itself lives in the ``bindable`` SDK as ``decision_from``, and is
-re-exported here so this package has one obvious place to look without ever
-owning a second copy. One rule, one implementation, estate-wide:
+"""The released/blocked rule, the one place this package states it.
 
     released  iff  verdict == "passed"
     blocked   for every other verdict, and for any Review that cannot be read
+
+The comparison is exact: ``"Passed"``, ``" passed"`` and ``True`` all block.
+The rule and its words are the Gate's own and need no other package. Every
+form of the Gate takes them from here, so there is no second copy to drift;
+tests/core/test_derivation.py holds the answers fixed.
 
 On top of the rule sits one precondition this Gate adds, and it is a
 precondition for RELEASE only:
@@ -19,7 +20,7 @@ rather than release blind. Blocking needs no Receipt: a pre-review denial,
 a duplicate, or a ledger write failure legitimately arrives without one.
 
 Presence is all that is checked. Verifying the Receipt's signature is the
-engine's job and the offline verifier's; this package holds no crypto.
+engine's job and the offline verifier's.
 """
 
 from __future__ import annotations
@@ -27,9 +28,28 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from bindable.decision import BLOCKED, RELEASED, decision_from
+__all__ = ["BLOCKED", "PASSED", "RELEASED", "decision_from", "receipt_id_of", "release_permitted"]
 
-__all__ = ["BLOCKED", "RELEASED", "decision_from", "receipt_id_of", "release_permitted"]
+#: The two enforcement outcomes, as the wire spells them.
+RELEASED = "released"
+BLOCKED = "blocked"
+
+#: The one verdict that releases an action.
+PASSED = "passed"
+
+
+def decision_from(receipt: Mapping[str, Any] | None) -> str:
+    """``"released"`` when ``receipt``'s verdict is exactly ``"passed"``, and
+    ``"blocked"`` for everything else, unreadable values included. Never raises.
+
+    It reads the verdict and nothing more: it does not say the Receipt is
+    authentic.
+    """
+    try:
+        passed = isinstance(receipt, Mapping) and receipt.get("verdict") == PASSED
+    except Exception:  # noqa: BLE001 - a Receipt that cannot be read blocks
+        return BLOCKED
+    return RELEASED if passed else BLOCKED
 
 
 def receipt_id_of(review: Mapping[str, Any] | None) -> str | None:

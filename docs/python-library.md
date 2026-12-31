@@ -104,9 +104,15 @@ yourself; the same warning applies to what you put in it.
 an enforcement outcome for a Receipt. `run` and `control` call it for you.
 
 Every report names `gate_kind` `library` and this package's version, so a
-Trackpoint says what enforced and which build of it did. `action_result_digest`
-is sent as null: computing one would mean hashing your result here, and this
-package holds no hashing at all.
+Trackpoint says what enforced and which build of it did.
+
+`action_result_digest` is the SHA-256 of the canonical JSON of what the action
+returned. It is a digest, never the result. Not every Gate reports one:
+
+| Gate | `action_result_digest` |
+| --- | --- |
+| Library Gate (this page), Agent Hook Gate, Framework Gate, Local MCP Gate | Always null |
+| Hosted MCP Gate, OpenClaw plugin, TypeScript core | The digest, where the call ran and returned a result. Null where it was blocked, failed, or returned nothing that can be written as canonical JSON |
 
 ## Recording Evidence
 
@@ -202,9 +208,9 @@ agent's offline setting, kept in Bindable, decides. See
 A retry with the identifiers of a Proposal already made always asks the review
 again.
 
-Use one Gate credential per machine: Bindable keeps one offline record chain
-for each Gate and agent, so a credential shared by two machines would have
-the second machine's offline records refused.
+Each machine keeps its own chain of offline records and names it when it sends
+them, so two machines can share one Gate credential
+([offline mode](offline-mode.md)).
 
 ## Reading an error: did my action run?
 
@@ -263,7 +269,7 @@ comes to believe they have configured something they have not.
 
 ## What this package does not do
 
-It holds no rules, evaluates nothing, and contains no cryptography. The hosted
+It holds no rules and evaluates nothing. The hosted
 Action Review returns the verdict and mints the signed Receipt; this enforces it
 and records what happened.
 

@@ -60,7 +60,6 @@ from types import TracebackType
 from typing import Any, Final, Literal
 
 import httpx
-from bindable.decision import BLOCKED, PASSED, RELEASED, decision_from
 
 from bindable_gate.contract.agent import (
     AGENT_ID_FORM,
@@ -70,6 +69,7 @@ from bindable_gate.contract.agent import (
 )
 from bindable_gate.contract.offline import OfflineDecision, OfflineMode, to_stderr
 from bindable_gate.contract.signing import AgentKey, sign_proposal
+from bindable_gate.core.derivation import BLOCKED, PASSED, RELEASED, decision_from
 from bindable_gate.core.errors import (
     GateBlocked,
     GateConfigError,
@@ -111,6 +111,11 @@ OnBlocked = Literal["raise", "return"]
 
 class Gate:
     """A registered Gate, bound to one review context for its whole life."""
+
+    #: Whether a Proposal states the review context. True for every Gate a
+    #: customer runs. The hosted MCP Gate's client sets it false: there the
+    #: platform derives the context from what the agent's owner has granted.
+    _states_review_context: bool = True
 
     def __init__(
         self,
@@ -162,20 +167,15 @@ class Gate:
                 context is missing, or the context is not one the platform
                 takes, or ``attempts`` is less than one.
         """
-        missing = [
-            name
-            for name, value in (
-                ("base_url", base_url),
-                ("credential", credential),
-                ("review_context", review_context),
-            )
-            if not value
-        ]
+        required = [("base_url", base_url), ("credential", credential)]
+        if self._states_review_context:
+            required.append(("review_context", review_context))
+        missing = [name for name, value in required if not value]
         if missing:
             raise GateConfigError(
                 "a Gate cannot be constructed without " + ", ".join(missing)
             )
-        if review_context not in REVIEW_CONTEXTS:
+        if self._states_review_context and review_context not in REVIEW_CONTEXTS:
             raise GateConfigError(
                 f"review_context must be one of {', '.join(REVIEW_CONTEXTS)}; "
                 f"got {review_context!r}"
@@ -299,9 +299,8 @@ class Gate:
         Library's own; the MCP Gate passes its own, because a report labelled with
         the wrong form would put the enforcement under the wrong name.
 
-        ``action_result_digest`` is sent as null. Computing one would mean
-        canonicalising and hashing the result here, and this Library holds no
-        hashing of its own.
+        ``action_result_digest`` is sent as null: this Gate reports no digest of
+        what your action returned.
 
         Returns:
             The Trackpoint the platform returned, or ``None`` where it was
@@ -310,6 +309,30 @@ class Gate:
         Raises:
             TrackpointNotRecorded: If the report could not be delivered.
         """
+        return self._send_report(
+            receipt,
+            outcome=outcome,
+            proposed_at=proposed_at,
+            enforced_at=enforced_at,
+            gate_kind=gate_kind,
+            gate_version=gate_version,
+            action_result_digest=None,
+        )
+
+    def _send_report(
+        self,
+        receipt: Mapping[str, Any],
+        *,
+        outcome: str,
+        proposed_at: str,
+        enforced_at: str,
+        gate_kind: str,
+        gate_version: str | None,
+        action_result_digest: str | None,
+    ) -> Mapping[str, Any] | None:
+        """:meth:`report`, with the digest of the action's result where the form
+        reporting makes one. Only the hosted Gate does, so :meth:`report` has no
+        parameter for it. It takes a digest and never the result."""
         receipt_id = receipt.get("receipt_id")
         if not isinstance(receipt_id, str) or not receipt_id:
             raise TrackpointNotRecorded(
@@ -321,7 +344,7 @@ class Gate:
             "outcome": outcome,
             "gate_kind": gate_kind,
             "gate_version": gate_version or library_version(),
-            "action_result_digest": None,
+            "action_result_digest": action_result_digest,
             "proposed_at": proposed_at,
             "enforced_at": enforced_at,
         }
@@ -344,12 +367,14 @@ class Gate:
                 last = f"503 {self._refusal(response)[0]}"
                 continue
             code, detail, request_id = self._refusal(response)
-            raise TrackpointNotRecorded(
+            refused = TrackpointNotRecorded(
                 receipt_id,
                 detail=f"refused: {response.status_code} "
                 f"{code or detail or 'refused'}"
                 + (f" (request {request_id})" if request_id else ""),
             )
+            refused.status = response.status_code
+            raise refused
         raise TrackpointNotRecorded(
             receipt_id,
             detail=f"after {self.attempts} attempts; last was {last}",
@@ -559,7 +584,7 @@ class Gate:
         payload_fields: Sequence[str] | None = None,
         on_blocked: OnBlocked = "raise",
     ) -> Callable[[Callable[..., Any]], Callable[..., Outcome]]:
-        """Put a review in front of a function (US-LIB-01).
+        """Put a review in front of a function.
 
         The decorated function returns an :class:`Outcome`, never its own bare
         return value: what it produced and the Receipt that permitted it are
@@ -686,8 +711,9 @@ class Gate:
             "proposed_action_id": identifiers.proposed_action_id,
             "nonce": identifiers.nonce,
             "proposed_at": identifiers.proposed_at,
-            "review_context": self.review_context,
         }
+        if self._states_review_context:
+            body["review_context"] = self.review_context
         if target is not None:
             body["target"] = target
         # With a key every Proposal is signed; a signature that cannot be made
@@ -773,8 +799,8 @@ class Gate:
     def _enforced_at(receipt: Mapping[str, Any]) -> str:
         """Now, or the moment the review was decided, whichever is later.
 
-        The platform requires ``proposed_at <= decided_at <= enforced_at``
-        (PE-03). Enforcement follows the decision by construction, so a local
+        The platform requires ``proposed_at <= decided_at <= enforced_at``.
+        Enforcement follows the decision by construction, so a local
         clock reading earlier than ``decided_at`` is skew, and the decision's
         own time is the earliest defensible answer.
         """

@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
+
+- Every upload of offline records names its chain: `chain.client`, and
+  `chain.instance`, a random id made once for this Gate on this computer and
+  kept in `instances.json` in the offline folder. Clients and computers that
+  share a Gate credential each keep a chain Bindable takes. A Bindable that does
+  not know `chain` is sent the same records without it.
+- `offline_chain_not_authorized` is a refusal for good: the records are kept,
+  not sent again, and the person is told why.
+- A partial outage is one outage. Where Bindable answers and its reviews fail,
+  the outage keeps its start, its 10 minutes and who accepted, and nothing says
+  that reviews are working again. Only an answered review ends an outage. The
+  check for whether Bindable is back asks `GET /health`, with no credential.
+- Where Bindable refuses offline records for good, the Gate says so once, with
+  the reason, and moves them to `refused-<gate>.jsonl`. Later records are sent.
+  Before, one such refusal stopped every later record.
+
+## 0.1.0
+
+First release.
 
 - On NemoClaw, `BINDABLE_GATE_CREDENTIAL` can hold OpenShell's placeholder
   instead of the credential: the plugin sends it unchanged in the
@@ -10,11 +29,6 @@
   Gateway's log. `bindable-gate offline accept` comes from the
   `bindable-gate` Python package, which an OpenClaw-only machine needs
   installed for *ask me first*.
-
-## 0.1.0
-
-First release.
-
 - `before_tool_call`, with no matcher, reviews every tool call: built-in,
   plugin and MCP.
   - Released: returns nothing.

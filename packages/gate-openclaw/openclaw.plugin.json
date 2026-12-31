@@ -2,7 +2,7 @@
   "id": "bindable-gate",
   "name": "Bindable Gate",
   "description": "Every tool call, built-in and MCP, reviewed by Bindable before it runs. Fails closed.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "activation": { "onStartup": true },
   "configSchema": {
     "type": "object",

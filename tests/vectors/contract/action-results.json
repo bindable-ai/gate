@@ -1,0 +1,58 @@
+{
+  "cases": [
+    {
+      "name": "a text result",
+      "result": "{\"content\": [{\"type\": \"text\", \"text\": \"the tool ran\"}], \"isError\": false}",
+      "canonical": "{\"content\":[{\"text\":\"the tool ran\",\"type\":\"text\"}],\"isError\":false}",
+      "digest": "5bfd310d01e96f5b5e7d63d7cb924d58a07c4d5e41b0f3643b3e5a2f83f56f0d"
+    },
+    {
+      "name": "an empty result",
+      "result": "{}",
+      "canonical": "{}",
+      "digest": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "name": "members in another order",
+      "result": "{\"isError\": false, \"content\": [{\"text\": \"the tool ran\", \"type\": \"text\"}]}",
+      "canonical": "{\"content\":[{\"text\":\"the tool ran\",\"type\":\"text\"}],\"isError\":false}",
+      "digest": "5bfd310d01e96f5b5e7d63d7cb924d58a07c4d5e41b0f3643b3e5a2f83f56f0d"
+    },
+    {
+      "name": "structured content",
+      "result": "{\"structuredContent\": {\"b\": [3, 1, 2], \"a\": {\"z\": null, \"y\": true}}, \"content\": []}",
+      "canonical": "{\"content\":[],\"structuredContent\":{\"a\":{\"y\":true,\"z\":null},\"b\":[3,1,2]}}",
+      "digest": "3d9540db1649b0e15f38d666b92c27e0c592f8ca699a305e701e5727816f50bd"
+    },
+    {
+      "name": "numbers",
+      "result": "{\"n\": 1.0, \"m\": -0.0, \"e\": 1e-7, \"f\": 1e21, \"g\": 0.1, \"h\": 9007199254740991, \"i\": -5}",
+      "canonical": "{\"e\":1e-7,\"f\":1e+21,\"g\":0.1,\"h\":9007199254740991,\"i\":-5,\"m\":0,\"n\":1}",
+      "digest": "b20a90b536adb63ab7869390f53b59ad9a43b4c918796acc26c038812eb9c5bc"
+    },
+    {
+      "name": "text that needs escaping",
+      "result": "{\"t\": \"a\\\"b\\\\c\\n\\u0001\\u2028/\\u00e9\"}",
+      "canonical": "{\"t\":\"a\\\"b\\\\c\\n\\u0001\u2028/\u00e9\"}",
+      "digest": "0750900ef1499dc0f23eaafb243db223504d4529dddade8b6b778d8615860509"
+    },
+    {
+      "name": "text past ASCII, as itself and escaped",
+      "result": "{\"a\": \"Zo\u00eb \u2014 \u6771\u4eac \ud83d\ude00\", \"b\": \"\\ud83d\\ude00\"}",
+      "canonical": "{\"a\":\"Zo\u00eb \u2014 \u6771\u4eac \ud83d\ude00\",\"b\":\"\ud83d\ude00\"}",
+      "digest": "04b292d744e1cf3a87bb1308d093c1719ea11dc1eab199a81e2939cf15eddb17"
+    },
+    {
+      "name": "member names ordered by UTF-16 code unit",
+      "result": "{\"\\ufb33\": 1, \"\\ud83d\\ude00\": 2}",
+      "canonical": "{\"\ud83d\ude00\":2,\"\ufb33\":1}",
+      "digest": "ec4e7d8c2963caa38dccc3d42693719ac9c6ecd783891b583d333565620ac2be"
+    }
+  ],
+  "no_digest": [
+    {
+      "name": "half of a surrogate pair",
+      "result": "{\"t\": \"\\ud800\"}"
+    }
+  ]
+}

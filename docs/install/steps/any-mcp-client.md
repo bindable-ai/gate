@@ -18,23 +18,23 @@ Install the Gate in its own Python environment.
 
 ### Download
 
-Download `bindable_gate-0.4.1-py3-none-any.whl` from the Gate's GitHub release (https://github.com/bindable-ai/gate/releases/download/v0.4.1/bindable_gate-0.4.1-py3-none-any.whl). Check its SHA-256 before you install it. On macOS:
+Download `bindable_gate-0.4.2-py3-none-any.whl` from the Gate's GitHub release (https://github.com/bindable-ai/gate/releases/download/v0.4.2/bindable_gate-0.4.2-py3-none-any.whl). Check its SHA-256 before you install it. On macOS:
 
 ```bash
-shasum -a 256 bindable_gate-0.4.1-py3-none-any.whl
+shasum -a 256 bindable_gate-0.4.2-py3-none-any.whl
 ```
 
-On Linux, use `sha256sum bindable_gate-0.4.1-py3-none-any.whl`. Either should print:
+On Linux, use `sha256sum bindable_gate-0.4.2-py3-none-any.whl`. Either should print:
 
 ```text
-fd85178172e12400a219cce2e5a1d980330b4cf1776b6a94abcadb1f9e0472cd
+df23c3c1fe2c76ef6a7d4f3a1be56f954a4f230ed918f119b86e0df7eccb567a
 ```
 
 If it prints anything else, do not install the file.
 
 ```bash
 python3 -m venv ~/.bindable-gate
-~/.bindable-gate/bin/pip install ./bindable_gate-0.4.1-py3-none-any.whl
+~/.bindable-gate/bin/pip install ./bindable_gate-0.4.2-py3-none-any.whl
 ```
 
 ### pip / npm (after the packages are published)

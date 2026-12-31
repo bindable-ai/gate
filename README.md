@@ -25,8 +25,8 @@ You need:
 The full steps are in [docs/install/steps/openclaw.md](docs/install/steps/openclaw.md).
 In short:
 
-**1. Get the plugin.** Download `bindable-ai-gate-openclaw-0.1.0.tgz` from
-this repository's [v0.4.1 release](https://github.com/bindable-ai/gate/releases/download/v0.4.1/bindable-ai-gate-openclaw-0.1.0.tgz)
+**1. Get the plugin.** Download `bindable-ai-gate-openclaw-0.1.1.tgz` from
+this repository's [v0.4.2 release](https://github.com/bindable-ai/gate/releases/download/v0.4.2/bindable-ai-gate-openclaw-0.1.1.tgz)
 and check its SHA-256 against `SHA256SUMS` on the release and the install page.
 Or build it from this repository:
 
@@ -38,15 +38,15 @@ npm pack -w packages/gate-openclaw
 **2. Install it.** On your own machine:
 
 ```bash
-openclaw plugins install ./bindable-ai-gate-openclaw-0.1.0.tgz
+openclaw plugins install ./bindable-ai-gate-openclaw-0.1.1.tgz
 openclaw plugins enable bindable-gate
 ```
 
 In a NemoClaw sandbox (here named `my-assistant`), run these on the host:
 
 ```bash
-nemoclaw my-assistant upload ./bindable-ai-gate-openclaw-0.1.0.tgz /sandbox/bindable-ai-gate-openclaw-0.1.0.tgz
-nemoclaw my-assistant exec --no-stdin --no-tty -- openclaw plugins install /sandbox/bindable-ai-gate-openclaw-0.1.0.tgz --force --accept-capabilities
+nemoclaw my-assistant upload ./bindable-ai-gate-openclaw-0.1.1.tgz /sandbox/bindable-ai-gate-openclaw-0.1.1.tgz
+nemoclaw my-assistant exec --no-stdin --no-tty -- openclaw plugins install /sandbox/bindable-ai-gate-openclaw-0.1.1.tgz --force --accept-capabilities
 nemoclaw my-assistant exec --no-stdin --no-tty -- openclaw plugins enable bindable-gate --accept-capabilities
 ```
 
@@ -91,7 +91,7 @@ the Track when Bindable is back. See [docs/offline-mode.md](docs/offline-mode.md
 Python package, so install it beside OpenClaw (inside the sandbox, on NemoClaw):
 
 ```bash
-pip install https://github.com/bindable-ai/gate/releases/download/v0.4.1/bindable_gate-0.4.1-py3-none-any.whl
+pip install https://github.com/bindable-ai/gate/releases/download/v0.4.2/bindable_gate-0.4.2-py3-none-any.whl
 ```
 
 Once the packages are published, `pip install bindable-gate` does the same.

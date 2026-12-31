@@ -62,7 +62,7 @@ export type Decision =
   | { outcome: "blocked"; reason: string; receiptId?: string; unavailable: boolean };
 
 export interface GateOptions {
-  /** `gate_version` on every report, e.g. `gate-openclaw/0.1.0`. */
+  /** `gate_version` on every report, e.g. `gate-openclaw/0.1.1`. */
   gateVersion: string;
   logger?: Logger;
   fetch?: FetchLike;

@@ -44,19 +44,36 @@ record also carries ``agent_key_id``, ``signed_at`` and ``agent_signature``
 over the same bytes. No Receipt is created, imitated or returned for any of
 it.
 
-RECONNECT. Bindable is probed with backoff. When it answers, the Gate goes
-back to review at once and uploads the records it holds, one offline period
-to a request; a record leaves the upload list only once Bindable takes it,
-and none is ever deleted. An upload that fails is retried, with backoff, on
-later calls.
+RECONNECT. Bindable is probed with backoff. An answer to the probe ends
+nothing: it lets one review be tried. The outage ends when a review is
+answered, and until then it keeps its start, its 10 minutes and who accepted,
+so a Bindable that answers while its reviews fail is still one outage. Then
+the Gate uploads the records it holds, one offline period to a request. An
+upload that fails is retried, with backoff, on later calls.
+
+THE CHAIN'S NAME. Every upload names the chain its records belong to:
+``client``, which Gate keeps it (:func:`client_name`), and ``instance``, a
+random id made once for that Gate on this machine (:func:`client_instance`).
+Two Gates that share one credential, or two machines, then each keep a chain
+Bindable takes. A Bindable that does not know the name yet refuses the request
+for that member alone; the same records are then sent without it, as before
+chains had names, and the next upload names the chain again.
+
+REFUSED FOR GOOD. Some refusals (:data:`REFUSED_FOR_GOOD`) do not clear by
+sending the same records again. Those records move to ``refused-<gate>.jsonl``,
+unchanged, and the person is told once. The records still waiting named a
+refused one as the record before them, so they are linked again to the last
+record Bindable took, and signed again where they were signed; nothing else in
+them changes. No record is ever deleted.
 
 FILES, for one agent on this machine, under ``~/.bindable/offline/<agent>/``
 (``BINDABLE_OFFLINE_DIR`` moves the root): ``state.json`` (the outage, and
 what has been sent), ``setting.json``, ``accepts.jsonl`` (who accepted, and
-when), ``records-<gate>.jsonl`` (one chain per Gate), and ``lock`` while one
-process changes them. Several processes use them at once (a hook runs as one
+when), ``records-<gate>.jsonl`` (one chain per Gate), ``refused-<gate>.jsonl``
+(what Bindable refused for good), and ``lock`` while one process changes them. Several processes use them at once (a hook runs as one
 process per call), so every change takes the lock and reads the files again
-under it.
+under it. Beside the agents' folders, ``instances.json`` keeps each Gate's
+``instance``, for every agent it serves, under a lock of its own.
 
 Nothing here puts the Gate credential or the agent key into a file, a message
 or a record.
@@ -75,7 +92,7 @@ import socket
 import sys
 import time
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -147,11 +164,45 @@ def kept_message(kept: int) -> str:
     )
 
 
+def refused_message(refused: int, codes: Sequence[str], folder: Path) -> str:
+    """What the person is told, once, when Bindable refused records for good."""
+    one = refused == 1
+    later = (
+        "This Gate's authority for this agent was revoked: later records are refused too, "
+        "unless it is given authority again."
+        if CHAIN_NOT_AUTHORIZED in codes else "Later records are still sent."
+    )
+    return (
+        f"Bindable refused {counted(refused)} for good ({', '.join(codes)}), so the Track will not show "
+        f"{'it. It is' if one else 'them. They are'} kept on this machine in {folder} and will not be sent "
+        f"again. {later}"
+    )
+
+
 # ─── The platform's endpoints ─────────────────────────────────────────
 
 SETTING_PATH: Final[str] = "/v1/account/offline-mode"
 RECORDS_PATH: Final[str] = "/v1/agents/{did}/offline-records"
-PROBE_PATH: Final[str] = "/v1/service-status"
+#: Asked while offline, with no credential. It says Bindable answers, not that
+#: reviews work: only an answered review ends an outage.
+PROBE_PATH: Final[str] = "/health"
+
+#: A Gate whose authority for the agent was revoked cannot begin a chain.
+CHAIN_NOT_AUTHORIZED: Final[str] = "offline_chain_not_authorized"
+
+#: The refusals of an upload that sending the same records again never clears.
+#: Any other refusal is tried again later.
+REFUSED_FOR_GOOD: Final[frozenset[str]] = frozenset({
+    "agent_key_unknown",
+    "agent_signature_invalid",
+    "gate_reporting_window_closed",
+    "offline_chain_broken",
+    CHAIN_NOT_AUTHORIZED,
+    "offline_chain_not_continued",
+    "offline_record_conflict",
+    "offline_times_out_of_order",
+    "request_invalid",
+})
 
 #: Seconds between probes, and between upload attempts, while they fail.
 BACKOFF_SECONDS: Final[tuple[int, ...]] = (5, 15, 30, 60, 120, 300)
@@ -166,6 +217,7 @@ OFFLINE_DIR_ENV: Final[str] = "BINDABLE_OFFLINE_DIR"
 STATE_FILE: Final[str] = "state.json"
 SETTING_FILE: Final[str] = "setting.json"
 ACCEPTS_FILE: Final[str] = "accepts.jsonl"
+INSTANCES_FILE: Final[str] = "instances.json"
 LOCK_FILE: Final[str] = "lock"
 
 #: The members a record's chain hash and signature do not cover.
@@ -174,6 +226,8 @@ UNCOVERED: Final[tuple[str, ...]] = ("chain_hash", "agent_signature")
 _LOCK_WAIT_SECONDS: Final[float] = 10.0
 _LOCK_STALE_SECONDS: Final[float] = 30.0
 _CHAIN_NAME: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9_.-]")
+_NOT_IN_CLIENT: Final[re.Pattern[str]] = re.compile(r"[^a-z0-9._-]")
+_INSTANCE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 class OfflineError(Exception):
@@ -195,6 +249,15 @@ def is_unreachable(error: BaseException | None, *, timed_out: bool = False) -> b
     return getattr(error, "no_answer", False) is True
 
 
+def is_answer(error: BaseException | None) -> bool:
+    """Whether a review that failed with ``error`` was still answered by
+    Bindable: a 4xx, or an answer with nothing in it to release on."""
+    status = getattr(error, "status", None)
+    if isinstance(status, int) and not isinstance(status, bool):
+        return status < 500
+    return getattr(error, "no_answer", None) is False
+
+
 def offline_root() -> Path:
     """Where every agent's offline files are kept on this machine."""
     configured = os.environ.get(OFFLINE_DIR_ENV, "").strip()
@@ -211,10 +274,42 @@ def records_file(chain: str) -> str:
     return f"records-{_CHAIN_NAME.sub('-', chain) or 'gate'}.jsonl"
 
 
+def refused_file(chain: str) -> str:
+    """The file one Gate's records go to once Bindable refused them for good."""
+    return records_file(chain).replace("records-", "refused-", 1)
+
+
 def chain_of(gate_version: str) -> str:
     """Which Gate a chain is: the runtime or form ``gate_version`` names
     (``claude-code/0.4.0`` is ``claude-code``), or ``library``."""
     return gate_version.split("/", 1)[0] if "/" in gate_version else "library"
+
+
+def client_name(chain: str) -> str:
+    """``chain`` as an upload names it (``chain.client``): 1 to 64 lowercase
+    letters, digits, ``.``, ``_`` or ``-``, starting with a letter or digit."""
+    return _NOT_IN_CLIENT.sub("-", chain.lower()).lstrip("._-")[:64] or "gate"
+
+
+def client_instance(root: Path, chain: str) -> str:
+    """This Gate's own random id on this machine (``chain.instance``): made
+    the first time it is asked for, and the same ever after."""
+    path = root / INSTANCES_FILE
+    name = _CHAIN_NAME.sub("-", chain) or "gate"
+
+    def kept() -> str | None:
+        value = (_read_json(path) or {}).get(name)
+        return value if isinstance(value, str) and _INSTANCE.fullmatch(value) else None
+
+    found = kept()
+    if found is not None:
+        return found
+    with folder_lock(root):
+        found = kept()
+        if found is None:
+            found = str(uuid.uuid4())
+            _write_json(path, {**(_read_json(path) or {}), name: found})
+        return found
 
 
 def who() -> str:
@@ -359,8 +454,12 @@ class OfflineMode:
     # ─── Deciding ──────────────────────────────────────────────────────
 
     def before(self) -> OfflineDecision | None:
-        """Before a review. ``None``: review as usual. Otherwise Bindable is
-        still unreachable, no review is to be made, and this decides."""
+        """Before a review. ``None``: make the review. Otherwise Bindable is
+        still unreachable, no review is to be made, and this decides.
+
+        While offline, ``None`` means Bindable answers again and this review
+        is the one that finds out whether reviews do: :meth:`reviewed` ends
+        the outage, and :meth:`failed` carries on with it."""
         if not (self.folder / STATE_FILE).exists():
             return None
         try:
@@ -372,11 +471,10 @@ class OfflineMode:
                         self._save(state)
                     return None
                 if _due(state.get("next_probe_at"), self._clock()):
+                    self._schedule(state, "probe")
                     if self._probe():
-                        self._back(state)
                         self._save(state)
                         return None
-                    self._schedule(state, "probe")
                 decision = self._decide(state)
                 self._save(state)
                 return decision
@@ -388,6 +486,10 @@ class OfflineMode:
         stands (the setting is ``stop``, or Bindable answered). Otherwise
         offline mode decides."""
         if not is_unreachable(error, timed_out=timed_out):
+            if is_answer(error):
+                # The records go up before the next review, not here: a hook
+                # may have little of its time left.
+                self._end(upload=False)
             return None
         setting = self.setting()
         if setting == STOP:
@@ -416,13 +518,7 @@ class OfflineMode:
         """After a review that was answered: end an outage, since Bindable
         answered, and read the setting again when the kept one is old.
         Never raises."""
-        state = _read_json(self.folder / STATE_FILE)
-        if state and state.get("offline"):
-            with contextlib.suppress(Exception), self._locked():
-                current = self._state()
-                if current.get("offline"):
-                    self._back(current)
-                    self._save(current)
+        self._end(upload=True)
         kept = _read_json(self.folder / SETTING_FILE)
         read_at = _parse(kept.get("read_at")) if kept else None
         if read_at is None or self._clock() - read_at >= SETTING_REFRESH:
@@ -440,9 +536,21 @@ class OfflineMode:
             return OfflineDecision(False, STOPPED_MESSAGE, setting, since)
         return OfflineDecision(False, ASK_MESSAGE, setting, since)
 
+    def _end(self, *, upload: bool) -> None:
+        """Bindable answered a review: end the outage, where there is one."""
+        kept = _read_json(self.folder / STATE_FILE)
+        if not kept or not kept.get("offline"):
+            return
+        with contextlib.suppress(Exception), self._locked():
+            state = self._state()
+            if state.get("offline"):
+                self._back(state)
+                if upload:
+                    self._upload(state, reconnecting=True)
+                self._save(state)
+
     def _back(self, state: dict[str, Any]) -> None:
-        """Bindable answered: back to review, the outage's end kept for its
-        records, and the records go up."""
+        """Back to review, the outage's end kept for its records."""
         since = _text(state.get("offline_since"))
         if since is not None:
             state.setdefault("periods", {})[since] = when(self._clock())
@@ -453,7 +561,6 @@ class OfflineMode:
             state[name] = None
         state["probe_attempts"] = 0
         state["upload_attempts"] = 0
-        self._upload(state, reconnecting=True)
 
     # ─── Recording ─────────────────────────────────────────────────────
 
@@ -524,11 +631,7 @@ class OfflineMode:
         if self._key is not None:
             body["agent_key_id"] = self._key.key_id
             body["signed_at"] = finished_at
-        text = canonical_json(body)
-        entry: dict[str, Any] = json.loads(text)
-        entry["chain_hash"] = sha256_hex(text)
-        if self._key is not None:
-            entry["agent_signature"] = self._key.sign(text)
+        entry = self._sealed(body)
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         descriptor = os.open(self.records_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
@@ -546,12 +649,14 @@ class OfflineMode:
         """
         with self._locked():
             state = self._state()
-            pending = self._pending(state)
-            sent = self._send(state)
+            sent, refused, codes = self._send(state)
+            left = self._pending(state)
             self._save(state)
-        if sent < pending:
+        if refused:
+            raise OfflineError(refused_message(refused, codes, self.folder))
+        if left:
             raise OfflineError(
-                f"{counted(pending - sent)} {'is' if pending - sent == 1 else 'are'} kept on this machine: "
+                f"{counted(left)} {'is' if left == 1 else 'are'} kept on this machine: "
                 "Bindable did not take them."
             )
         return sent
@@ -566,26 +671,37 @@ class OfflineMode:
             if reconnecting:
                 self._notify(reconnected_message(0))
             return
-        sent = self._send(state)
-        if sent == pending:
+        sent, refused, codes = self._send(state)
+        left = self._pending(state)
+        if left == 0:
             state["upload_attempts"] = 0
             state["next_upload_at"] = None
-            self._notify(reconnected_message(sent))
-            return
-        self._schedule(state, "upload")
-        if reconnecting:
-            self._notify(kept_message(pending - sent))
+            if sent or reconnecting:
+                self._notify(reconnected_message(sent))
+        else:
+            self._schedule(state, "upload")
+            if reconnecting:
+                self._notify(kept_message(left))
+        if refused:
+            self._notify(refused_message(refused, codes, self.folder))
 
-    def _send(self, state: dict[str, Any]) -> int:
+    def _send(self, state: dict[str, Any]) -> tuple[int, int, list[str]]:
         """Send what is pending, in chain order, one offline period to a
         request, within the upload budget. A period still going on is not
-        sent. Returns how many Bindable took."""
+        sent. What Bindable refuses for good is set aside and the rest goes on.
+        Returns how many Bindable took, how many it refused for good, and the
+        refusals' codes."""
         done = state.setdefault("sent", {})
         through = int(done.get(self.chain) or 0)
         pending = _records(self.records_path)[through:]
         periods = state.get("periods") or {}
         started = time.monotonic()
-        sent = 0
+        sent = refused = 0
+        codes: list[str] = []
+        try:
+            chain = self._chain_name() if pending else None
+        except Exception:  # noqa: BLE001 - sent once the chain can be named
+            return 0, 0, codes
         while pending and time.monotonic() - started <= self._upload_budget:
             since = str(pending[0].get("offline_since") or "")
             ended = periods.get(since)
@@ -596,25 +712,83 @@ class OfflineMode:
                 if record.get("offline_since") != since or len(batch) == UPLOAD_BATCH:
                     break
                 batch.append(record)
+            body: dict[str, Any] = {"offline_period": {"started_at": since, "ended_at": ended}, "records": batch}
+            if chain is not None:
+                body["chain"] = chain
             try:
                 response = self._client(self._upload_timeout).post(
-                    self._url(RECORDS_PATH),
-                    json={"offline_period": {"started_at": since, "ended_at": ended}, "records": batch},
-                    headers=self._headers(),
+                    self._url(RECORDS_PATH), json=body, headers=self._headers(),
                 )
             except Exception:  # noqa: BLE001 - kept, and sent again later
                 break
+            if chain is not None and _knows_no_chain(response):
+                chain = None
+                continue
             if response.status_code not in (200, 201):
-                break
+                code = _refused_for_good(response)
+                if code is None:
+                    break
+                try:
+                    self._set_aside(through + sent, len(batch))
+                except Exception:  # noqa: BLE001 - kept where they were, and sent again later
+                    break
+                refused += len(batch)
+                codes += [code] if code not in codes else []
+                pending = _records(self.records_path)[through + sent:]
+                continue
             sent += len(batch)
             done[self.chain] = through + sent
             pending = pending[len(batch):]
-        return sent
+        return sent, refused, codes
+
+    def _chain_name(self) -> dict[str, str]:
+        """The name every upload gives its chain."""
+        return {"client": client_name(self.chain), "instance": client_instance(self.folder.parent, self.chain)}
+
+    def _set_aside(self, start: int, count: int) -> None:
+        """Move ``count`` records Bindable refused for good, from ``start``,
+        out of the chain and into :func:`refused_file`, and link the records
+        after them to the last one Bindable took."""
+        records = _records(self.records_path)
+        refused, waiting = records[start:start + count], records[start + count:]
+        chain = records[:start]
+        for record in waiting:
+            chain.append(self._linked(record, str(chain[-1]["chain_hash"]) if chain else GENESIS_HASH))
+        # The refused ones are written first, so a fault between the two
+        # writes leaves them in both files and loses none.
+        aside = self.folder / refused_file(self.chain)
+        held = _records(aside)
+        known = {record.get("id") for record in held}
+        _write_lines(aside, [*held, *(r for r in refused if r.get("id") not in known)])
+        _write_lines(self.records_path, chain)
+
+    def _linked(self, record: Mapping[str, Any], previous: str) -> dict[str, Any]:
+        """``record`` after another record: its link, its hash and, where it
+        was signed, its signature made again (a Gate that no longer has a key
+        leaves it unsigned). What it says ran is unchanged."""
+        body = {k: v for k, v in record.items() if k not in UNCOVERED}
+        body["previous_hash"] = previous
+        signed = body.pop("agent_key_id", None) is not None
+        body.pop("signed_at", None)
+        if signed and self._key is not None:
+            body["agent_key_id"] = self._key.key_id
+            body["signed_at"] = when(self._clock())
+        return self._sealed(body)
+
+    def _sealed(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """``body`` with its ``chain_hash`` and, where it names a key, its signature."""
+        text = canonical_json(dict(body))
+        entry: dict[str, Any] = json.loads(text)
+        entry["chain_hash"] = sha256_hex(text)
+        if self._key is not None and "agent_key_id" in body:
+            entry["agent_signature"] = self._key.sign(text)
+        return entry
 
     # ─── Parts ─────────────────────────────────────────────────────────
 
     def _probe(self) -> bool:
-        """Whether Bindable answers now: any answer under 500."""
+        """Whether Bindable answers now: any answer under 500. Asked with no
+        credential, and never taken to mean that reviews work."""
         try:
             response = self._client(self._probe_timeout).get(f"{self._base_url}{PROBE_PATH}")
         except Exception:  # noqa: BLE001 - no answer is unreachable
@@ -668,6 +842,8 @@ class AgentOffline:
     records: int
     pending: int
     chains: tuple[str, ...] = ()
+    #: Refused by Bindable for good, kept on this machine, and not in ``records``.
+    refused: int = 0
 
     @property
     def waiting(self) -> bool:
@@ -710,6 +886,7 @@ def agents(root: Path | None = None) -> list[AgentOffline]:
             records=sum(counts.values()),
             pending=sum(max(0, n - int(sent.get(chain) or 0)) for chain, n in counts.items()),
             chains=tuple(path.name for path in chains),
+            refused=sum(_count(path) for path in folder.glob("refused-*.jsonl")),
         ))
     return found
 
@@ -763,7 +940,7 @@ def accept(
             }, separators=(",", ":")) + "\n")
     return AgentOffline(
         chosen.agent_id, True, chosen.setting, chosen.offline_since, moment, accepted_by,
-        chosen.records, chosen.pending, chosen.chains,
+        chosen.records, chosen.pending, chosen.chains, chosen.refused,
     )
 
 
@@ -885,6 +1062,40 @@ def _write_json(path: Path, value: Mapping[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def _write_lines(path: Path, records: Sequence[Mapping[str, Any]]) -> None:
+    """Every record on its own line, the file replaced whole."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.writelines(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in records)
+    os.replace(temporary, path)
+
+
+def _refusal(response: httpx.Response) -> Mapping[str, Any]:
+    """What a 4xx answer says; empty for any other, or one that cannot be read."""
+    if not 400 <= response.status_code < 500:
+        return {}
+    try:
+        value = response.json()
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _refused_for_good(response: httpx.Response) -> str | None:
+    """The refusal's code where sending again cannot clear it, else ``None``."""
+    code = _refusal(response).get("code")
+    return code if isinstance(code, str) and code in REFUSED_FOR_GOOD else None
+
+
+def _knows_no_chain(response: httpx.Response) -> bool:
+    """Whether Bindable refused the request only because it carries ``chain``:
+    a Bindable from before chains had names takes no member it does not know.
+    A name it knows and finds wrong is refused under a longer field."""
+    said = _refusal(response)
+    return said.get("code") == "request_invalid" and said.get("field") == "body.chain"
+
+
 def _records(path: Path) -> list[dict[str, Any]]:
     try:
         text = path.read_text(encoding="utf-8")
@@ -948,6 +1159,7 @@ __all__ = [
     "DEFAULT_SETTING",
     "NOT_REVIEWED",
     "RECORDS_PATH",
+    "REFUSED_FOR_GOOD",
     "SETTINGS",
     "SETTING_NAMES",
     "SETTING_PATH",
@@ -966,11 +1178,14 @@ __all__ = [
     "chain_hash",
     "chain_of",
     "covered_text",
+    "is_answer",
     "is_unreachable",
     "kept_message",
     "offline_root",
     "reconnected_message",
     "records_file",
+    "refused_file",
+    "refused_message",
     "to_stderr",
     "verify_records",
 ]

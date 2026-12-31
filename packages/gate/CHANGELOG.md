@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
+
+- Every upload of offline records names its chain: `chain.client`, and
+  `chain.instance`, a random id made once for this Gate on this computer and
+  kept in `instances.json` in the offline folder. Clients and computers that
+  share a Gate credential each keep a chain Bindable takes. A Bindable that does
+  not know `chain` is sent the same records without it.
+- `offline_chain_not_authorized` is a refusal for good: the records are kept,
+  not sent again, and the person is told why.
+- A partial outage is one outage. Where Bindable answers and its reviews fail,
+  the outage keeps its start, its 10 minutes and who accepted, and nothing says
+  that reviews are working again. Only an answered review ends an outage. The
+  check for whether Bindable is back asks `GET /health`, with no credential.
+- Where Bindable refuses offline records for good, the Gate says so once, with
+  the reason, and moves them to `refused-<gate>.jsonl`. Later records are sent.
+  Before, one such refusal stopped every later record.
+- New exports: `REFUSED_FOR_GOOD`, `isAnswer`, `refusedFile`, `refusedMessage`,
+  and `refused` on `AgentOffline`.
+
+## 0.1.0
+
+First release.
 
 - The Gate credential's form is not checked: a placeholder that a sandbox's
   proxy replaces, such as OpenShell's `openshell:resolve:env:<NAME>`, is sent
@@ -17,11 +38,6 @@
   hash-chained, signed with the agent key where one is set, and sent to the
   Track when Bindable answers again. The same files as the Python Gate's.
 - `DecisionUnavailable` carries `noAnswer`.
-
-## 0.1.0
-
-First release.
-
 - `Gate.before` submits each tool call as a Proposal to `POST /v1/reviews`.
   It releases only on `passed` from both the review and the Receipt, with a
   `receipt_id`. Otherwise it blocks with Bindable's reason.

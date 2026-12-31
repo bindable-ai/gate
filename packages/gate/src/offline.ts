@@ -37,15 +37,27 @@
  * record also carries `agent_key_id`, `signed_at` and `agent_signature` over
  * the same bytes. No Receipt is created, imitated or returned for any of it.
  *
- * RECONNECT. Bindable is probed with backoff. When it answers, the Gate goes
- * back to review at once and uploads the records, one offline period to a
- * request; a record leaves the upload list only on a 2xx, and none is ever
- * deleted.
+ * RECONNECT. Bindable is probed with backoff. An answer to the probe ends
+ * nothing: it lets one review be tried. The outage ends when a review is
+ * answered, and until then it keeps its start, its 10 minutes and who accepted.
+ * Then the Gate uploads the records, one offline period to a request.
+ *
+ * THE CHAIN'S NAME. Every upload names the chain its records belong to:
+ * `client` ({@link clientName}) and `instance`, a random id made once for that
+ * Gate on this machine ({@link clientInstance}). A Bindable that does not know
+ * the name yet refuses the request for that member alone; the same records are
+ * then sent without it, and the next upload names the chain again.
+ *
+ * REFUSED FOR GOOD. What Bindable refuses with one of {@link REFUSED_FOR_GOOD}
+ * moves to `refused-<gate>.jsonl`, unchanged, and the person is told once. The
+ * records still waiting are linked again to the last record Bindable took, and
+ * signed again where they were signed. No record is ever deleted.
  *
  * FILES, for one agent on this machine, under `~/.bindable/offline/<agent>/`
  * (`BINDABLE_OFFLINE_DIR` moves the root): `state.json`, `setting.json`,
- * `accepts.jsonl`, `records-<gate>.jsonl` (one chain per Gate), and `lock`
- * while one process changes them.
+ * `accepts.jsonl`, `records-<gate>.jsonl` (one chain per Gate),
+ * `refused-<gate>.jsonl`, and `lock` while one process changes them. Beside
+ * the agents' folders, `instances.json` keeps each Gate's `instance`.
  */
 
 import { createHash, randomUUID, type KeyObject } from "node:crypto";
@@ -134,9 +146,42 @@ export function keptMessage(kept: number): string {
   );
 }
 
+/** What the person is told, once, when Bindable refused records for good. */
+export function refusedMessage(refused: number, codes: readonly string[], folder: string): string {
+  const later = codes.includes(CHAIN_NOT_AUTHORIZED)
+    ? "This Gate's authority for this agent was revoked: later records are refused too, unless it is given authority again."
+    : "Later records are still sent.";
+  return (
+    `Bindable refused ${counted(refused)} for good (${codes.join(", ")}), so the Track will not show ` +
+    `${refused === 1 ? "it. It is" : "them. They are"} kept on this machine in ${folder} and will not be sent ` +
+    `again. ${later}`
+  );
+}
+
 export const SETTING_PATH = "/v1/account/offline-mode";
 export const RECORDS_PATH = "/v1/agents/{did}/offline-records";
-export const PROBE_PATH = "/v1/service-status";
+/**
+ * Asked while offline, with no credential. It says Bindable answers, not that
+ * reviews work: only an answered review ends an outage.
+ */
+export const PROBE_PATH = "/health";
+/** A Gate whose authority for the agent was revoked cannot begin a chain. */
+const CHAIN_NOT_AUTHORIZED = "offline_chain_not_authorized";
+/**
+ * The refusals of an upload that sending the same records again never clears.
+ * Any other refusal is tried again later.
+ */
+export const REFUSED_FOR_GOOD: ReadonlySet<string> = new Set([
+  "agent_key_unknown",
+  "agent_signature_invalid",
+  "gate_reporting_window_closed",
+  "offline_chain_broken",
+  CHAIN_NOT_AUTHORIZED,
+  "offline_chain_not_continued",
+  "offline_record_conflict",
+  "offline_times_out_of_order",
+  "request_invalid",
+]);
 export const BACKOFF_SECONDS = [5, 15, 30, 60, 120, 300] as const;
 /** How long a kept setting is used before it is read again, while online. */
 export const SETTING_REFRESH_MS = 15 * 60_000;
@@ -147,16 +192,53 @@ export const OFFLINE_DIR_ENV = "BINDABLE_OFFLINE_DIR";
 export const STATE_FILE = "state.json";
 export const SETTING_FILE = "setting.json";
 export const ACCEPTS_FILE = "accepts.jsonl";
+export const INSTANCES_FILE = "instances.json";
 
 /** The file one Gate's chain is kept in, inside the agent's folder. */
 export function recordsFile(chain: string): string {
   return `records-${chain.replace(/[^A-Za-z0-9_.-]/g, "-") || "gate"}.jsonl`;
 }
 
+/** The file one Gate's records go to once Bindable refused them for good. */
+export function refusedFile(chain: string): string {
+  return recordsFile(chain).replace(/^records-/, "refused-");
+}
+
 /** Which Gate a chain is: the runtime or form `gateVersion` names, or `library`. */
 export function chainOf(gateVersion: string): string {
   return gateVersion.includes("/") ? (gateVersion.split("/")[0] as string) : "library";
 }
+
+/**
+ * `chain` as an upload names it (`chain.client`): 1 to 64 lowercase letters,
+ * digits, `.`, `_` or `-`, starting with a letter or digit.
+ */
+export function clientName(chain: string): string {
+  return chain.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[._-]+/, "").slice(0, 64) || "gate";
+}
+
+/**
+ * This Gate's own random id on this machine (`chain.instance`): made the
+ * first time it is asked for, and the same ever after.
+ */
+export async function clientInstance(root: string, chain: string): Promise<string> {
+  const path = join(root, INSTANCES_FILE);
+  const name = chain.replace(/[^A-Za-z0-9_.-]/g, "-") || "gate";
+  const kept = (): string | undefined => {
+    const value = readJson(path)?.[name];
+    return typeof value === "string" && INSTANCE.test(value) ? value : undefined;
+  };
+  return (
+    kept() ??
+    (await withFolderLock(root, async () => {
+      const found = kept() ?? randomUUID();
+      writeJson(path, { ...readJson(path), [name]: found });
+      return found;
+    }))
+  );
+}
+
+const INSTANCE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const LOCK_FILE = "lock";
 const LOCK_WAIT_MS = 2_000;
 const LOCK_STALE_MS = 30_000;
@@ -179,6 +261,12 @@ export function isUnreachable(error: unknown, timedOut = false): boolean {
     return error.noAnswer;
   }
   return false;
+}
+
+/** Whether a review that failed with `error` was still answered by Bindable. */
+export function isAnswer(error: unknown): boolean {
+  if (!(error instanceof DecisionUnavailable)) return false;
+  return error.status !== undefined ? error.status < 500 : !error.noAnswer;
 }
 
 /** Where every agent's offline files are kept on this machine. */
@@ -333,7 +421,11 @@ export class OfflineMode {
     }
   }
 
-  /** Before a review. `undefined`: review as usual. Otherwise this decides. */
+  /**
+   * Before a review. `undefined`: make the review. Otherwise this decides.
+   * While offline, `undefined` means Bindable answers again and this review is
+   * the one that finds out whether reviews do.
+   */
   async before(): Promise<OfflineDecision | undefined> {
     if (!existsSync(join(this.folder, STATE_FILE))) return undefined;
     try {
@@ -347,12 +439,11 @@ export class OfflineMode {
           return undefined;
         }
         if (due(state.next_probe_at, this.#now())) {
+          this.#schedule(state, "probe");
           if (await this.#probe()) {
-            await this.#back(state);
             this.#save(state);
             return undefined;
           }
-          this.#schedule(state, "probe");
         }
         const decision = this.#decide(state);
         this.#save(state);
@@ -365,7 +456,12 @@ export class OfflineMode {
 
   /** After a review failed. `undefined`: the Gate's own fail-closed answer stands. */
   async failed(error: unknown, timedOut = false): Promise<OfflineDecision | undefined> {
-    if (!isUnreachable(error, timedOut)) return undefined;
+    if (!isUnreachable(error, timedOut)) {
+      // The records go up before the next review, not here: the call may have
+      // little of its time left.
+      if (isAnswer(error)) await this.#end(false);
+      return undefined;
+    }
     const setting = this.setting();
     if (setting === STOP) return undefined;
     try {
@@ -394,20 +490,7 @@ export class OfflineMode {
 
   /** After a review that was answered: end an outage, and read the setting again when the kept one is old. */
   async reviewed(): Promise<void> {
-    const state = readJson(join(this.folder, STATE_FILE));
-    if (state?.offline) {
-      try {
-        await this.#locked(async () => {
-          const current = this.#state();
-          if (current.offline) {
-            await this.#back(current);
-            this.#save(current);
-          }
-        });
-      } catch {
-        // ended next time
-      }
-    }
+    await this.#end(true);
     const readAt = Date.parse(String(readJson(join(this.folder, SETTING_FILE))?.read_at ?? ""));
     if (!Number.isFinite(readAt) || this.#now().getTime() - readAt >= SETTING_REFRESH_MS) await this.refreshSetting();
   }
@@ -440,7 +523,24 @@ export class OfflineMode {
     return { run: false, message, setting, offlineSince: since, acceptedAt: null, acceptedBy: null };
   }
 
-  async #back(state: State): Promise<void> {
+  /** Bindable answered a review: end the outage, where there is one. */
+  async #end(upload: boolean): Promise<void> {
+    if (!readJson(join(this.folder, STATE_FILE))?.offline) return;
+    try {
+      await this.#locked(async () => {
+        const state = this.#state();
+        if (!state.offline) return;
+        this.#back(state);
+        if (upload) await this.#upload(state, true);
+        this.#save(state);
+      });
+    } catch {
+      // ended next time
+    }
+  }
+
+  /** Back to review, the outage's end kept for its records. */
+  #back(state: State): void {
     const since = text(state.offline_since);
     if (since) state.periods = { ...((state.periods as Record<string, string>) ?? {}), [since]: this.#now().toISOString() };
     Object.assign(state, {
@@ -455,7 +555,6 @@ export class OfflineMode {
       upload_attempts: 0,
       next_upload_at: null,
     });
-    await this.#upload(state, true);
   }
 
   #append(state: State, decision: OfflineDecision, action: OfflineAction): OfflineRecord {
@@ -488,12 +587,7 @@ export class OfflineMode {
       ...(decision.acceptedAt !== null && decision.acceptedBy ? { accepted_by: decision.acceptedBy.slice(0, ACCEPTED_BY_LIMIT) } : {}),
       ...(signer ? { agent_key_id: signer.keyId, signed_at: finishedAt } : {}),
     };
-    const bytes = canonicalJson(body);
-    const entry: OfflineRecord = {
-      ...(JSON.parse(bytes) as typeof body),
-      chain_hash: sha256Hex(bytes),
-      ...(signer ? { agent_signature: signer.sign(bytes) } : {}),
-    };
+    const entry = this.#sealed(body);
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
     appendFileSync(this.recordsPath, JSON.stringify(entry) + "\n", { encoding: "utf8", mode: 0o600 });
     return entry;
@@ -510,19 +604,25 @@ export class OfflineMode {
       if (reconnecting) this.#notify(reconnectedMessage(0));
       return;
     }
-    const sent = await this.#send(state);
-    if (sent === pending) {
+    const { sent, refused, codes } = await this.#send(state);
+    const left = this.#pending(state);
+    if (left === 0) {
       state.upload_attempts = 0;
       state.next_upload_at = null;
-      this.#notify(reconnectedMessage(sent));
-      return;
+      if (sent > 0 || reconnecting) this.#notify(reconnectedMessage(sent));
+    } else {
+      this.#schedule(state, "upload");
+      if (reconnecting) this.#notify(keptMessage(left));
     }
-    this.#schedule(state, "upload");
-    if (reconnecting) this.#notify(keptMessage(pending - sent));
+    if (refused > 0) this.#notify(refusedMessage(refused, codes, this.folder));
   }
 
-  /** Send what is pending, in chain order, one offline period to a request. A period still going on is not sent. */
-  async #send(state: State): Promise<number> {
+  /**
+   * Send what is pending, in chain order, one offline period to a request. A
+   * period still going on is not sent. What Bindable refuses for good is set
+   * aside and the rest goes on.
+   */
+  async #send(state: State): Promise<{ sent: number; refused: number; codes: string[] }> {
     const done = ((state.sent as Record<string, number> | undefined) ?? {});
     state.sent = done;
     const through = Number(done[this.chain] ?? 0);
@@ -530,6 +630,16 @@ export class OfflineMode {
     const periods = (state.periods as Record<string, string> | undefined) ?? {};
     const started = Date.now();
     let sent = 0;
+    let refused = 0;
+    const codes: string[] = [];
+    let chain: { client: string; instance: string } | undefined;
+    try {
+      if (pending.length > 0) {
+        chain = { client: clientName(this.chain), instance: await clientInstance(join(this.folder, ".."), this.chain) };
+      }
+    } catch {
+      return { sent, refused, codes }; // sent once the chain can be named
+    }
     while (pending.length > 0 && Date.now() - started <= (this.#options.uploadBudgetMs ?? 8_000)) {
       const since = (pending[0] as OfflineRecord).offline_since;
       const ended = periods[since];
@@ -539,27 +649,91 @@ export class OfflineMode {
         if (record.offline_since !== since || batch.length === UPLOAD_BATCH) break;
         batch.push(record);
       }
-      let status: number;
+      let response: Response;
       try {
-        const response = await this.#fetch(this.#url(RECORDS_PATH), {
+        response = await this.#fetch(this.#url(RECORDS_PATH), {
           method: "POST",
           headers: { Authorization: `Bearer ${this.#options.credential}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ offline_period: { started_at: since, ended_at: ended }, records: batch }),
+          body: JSON.stringify({ ...(chain ? { chain } : {}), offline_period: { started_at: since, ended_at: ended }, records: batch }),
           signal: AbortSignal.timeout(this.#options.uploadTimeoutMs ?? 5_000),
           redirect: "error",
         });
-        status = response.status;
       } catch {
         break;
       }
-      if (status !== 200 && status !== 201) break;
+      if (response.status !== 200 && response.status !== 201) {
+        const { code, field } = await refusal(response);
+        if (chain && code === "request_invalid" && field === "body.chain") {
+          // A Bindable from before chains had names takes no member it does
+          // not know. A name it knows and finds wrong has a longer field.
+          chain = undefined;
+          continue;
+        }
+        if (typeof code !== "string" || !REFUSED_FOR_GOOD.has(code)) break;
+        try {
+          this.#setAside(through + sent, batch.length);
+        } catch {
+          break; // kept where they were, and sent again later
+        }
+        refused += batch.length;
+        if (!codes.includes(code)) codes.push(code);
+        pending = readRecords(this.recordsPath).slice(through + sent);
+        continue;
+      }
       sent += batch.length;
       done[this.chain] = through + sent;
       pending = pending.slice(batch.length);
     }
-    return sent;
+    return { sent, refused, codes };
   }
 
+  /**
+   * Move `count` records Bindable refused for good, from `start`, out of the
+   * chain and into {@link refusedFile}, and link the records after them to the
+   * last one Bindable took.
+   */
+  #setAside(start: number, count: number): void {
+    const records = readRecords(this.recordsPath);
+    const chain = records.slice(0, start);
+    for (const record of records.slice(start + count)) {
+      chain.push(this.#linked(record, chain[chain.length - 1]?.chain_hash ?? GENESIS));
+    }
+    // The refused ones are written first, so a fault between the two writes
+    // leaves them in both files and loses none.
+    const aside = join(this.folder, refusedFile(this.chain));
+    const held = readRecords(aside);
+    const known = new Set(held.map((r) => r.id));
+    writeLines(aside, [...held, ...records.slice(start, start + count).filter((r) => !known.has(r.id))]);
+    writeLines(this.recordsPath, chain);
+  }
+
+  /**
+   * `record` after another record: its link, its hash and, where it was
+   * signed, its signature made again (a Gate that no longer has a key leaves
+   * it unsigned). What it says ran is unchanged.
+   */
+  #linked(record: OfflineRecord, previous: string): OfflineRecord {
+    const { chain_hash: _hash, agent_signature: _signature, agent_key_id: keyId, signed_at: _at, ...body } = record;
+    const signer = this.#options.signer;
+    return this.#sealed({
+      ...body,
+      previous_hash: previous,
+      ...(keyId !== undefined && signer ? { agent_key_id: signer.keyId, signed_at: this.#now().toISOString() } : {}),
+    });
+  }
+
+  /** `body` with its `chain_hash` and, where it names a key, its signature. */
+  #sealed(body: Omit<OfflineRecord, "chain_hash" | "agent_signature">): OfflineRecord {
+    const bytes = canonicalJson(body);
+    const signer = this.#options.signer;
+    return {
+      ...(JSON.parse(bytes) as typeof body),
+      chain_hash: sha256Hex(bytes),
+      ...(signer && body.agent_key_id !== undefined ? { agent_signature: signer.sign(bytes) } : {}),
+    };
+  }
+
+  /** Whether Bindable answers now. Asked with no credential, and never taken to mean that reviews work. */
   async #probe(): Promise<boolean> {
     try {
       const response = await this.#fetch(`${this.#base()}${PROBE_PATH}`, {
@@ -620,6 +794,8 @@ export interface AgentOffline {
   acceptedBy: string | null;
   records: number;
   pending: number;
+  /** Refused by Bindable for good, kept on this machine, and not in `records`. */
+  refused: number;
   /** Blocked under ask me first, nobody accepted yet. */
   waiting: boolean;
   /** Waiting past {@link ACCEPT_WINDOW_MS}: stopped until Bindable is back. */
@@ -652,6 +828,9 @@ export function offlineAgents(root?: string, now: Date = new Date()): AgentOffli
       acceptedBy: text(state.accepted_by),
       records: total,
       pending,
+      refused: readdirSync(join(base, name))
+        .filter((f) => f.startsWith("refused-") && f.endsWith(".jsonl"))
+        .reduce((sum, f) => sum + countLines(join(base, name, f)), 0),
       waiting: offline && setting === ASK_FIRST && acceptedAt === null,
       stopped: offline && setting === ASK_FIRST && acceptedAt === null && acceptWindowClosed(text(state.offline_since), now),
       chains,
@@ -812,6 +991,23 @@ function writeJson(path: string, value: unknown): void {
   const temporary = join(path, "..", `.${path.split("/").pop()}.${process.pid}.tmp`);
   writeFileSync(temporary, JSON.stringify(value), { encoding: "utf8", mode: 0o600 });
   renameSync(temporary, path);
+}
+
+/** Every record on its own line, the file replaced whole. */
+function writeLines(path: string, records: readonly OfflineRecord[]): void {
+  const temporary = join(path, "..", `.${path.split("/").pop()}.${process.pid}.tmp`);
+  writeFileSync(temporary, records.map((r) => JSON.stringify(r) + "\n").join(""), { encoding: "utf8", mode: 0o600 });
+  renameSync(temporary, path);
+}
+
+/** What a 4xx answer says; empty for any other, or one that cannot be read. */
+async function refusal(response: Response): Promise<{ code?: unknown; field?: unknown }> {
+  if (response.status < 400 || response.status >= 500) return {};
+  try {
+    return ((await response.json()) as Record<string, unknown> | null) ?? {};
+  } catch {
+    return {};
+  }
 }
 
 function readRecords(path: string): OfflineRecord[] {

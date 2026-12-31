@@ -3,7 +3,7 @@
 `dist/index.js` bundles the following, so the plugin archive installs with no
 dependencies of its own.
 
-## @bindable-ai/gate 0.1.0
+## @bindable-ai/gate 0.1.1
 
 The Bindable Gate core, from this repository (`packages/gate`).
 Apache License 2.0.

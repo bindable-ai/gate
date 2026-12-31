@@ -17,22 +17,22 @@ An OpenClaw plugin that sends every tool call the agent makes, built-in or MCP, 
 
 ### Download
 
-Download `bindable-ai-gate-openclaw-0.1.0.tgz` from the Gate's GitHub release (https://github.com/bindable-ai/gate/releases/download/v0.4.1/bindable-ai-gate-openclaw-0.1.0.tgz). Check its SHA-256 before you install it. On macOS:
+Download `bindable-ai-gate-openclaw-0.1.1.tgz` from the Gate's GitHub release (https://github.com/bindable-ai/gate/releases/download/v0.4.2/bindable-ai-gate-openclaw-0.1.1.tgz). Check its SHA-256 before you install it. On macOS:
 
 ```bash
-shasum -a 256 bindable-ai-gate-openclaw-0.1.0.tgz
+shasum -a 256 bindable-ai-gate-openclaw-0.1.1.tgz
 ```
 
-On Linux, use `sha256sum bindable-ai-gate-openclaw-0.1.0.tgz`. Either should print:
+On Linux, use `sha256sum bindable-ai-gate-openclaw-0.1.1.tgz`. Either should print:
 
 ```text
-6cbc2e8539c62d01c129eca08bfa587cb23e8f0cd924adaa67fe90b9b462deb7
+cdf865650a0860737a9b5f9887afc140282372a78fe36ec611f165d1b2cc6b0a
 ```
 
 If it prints anything else, do not install the file.
 
 ```bash
-openclaw plugins install ./bindable-ai-gate-openclaw-0.1.0.tgz
+openclaw plugins install ./bindable-ai-gate-openclaw-0.1.1.tgz
 openclaw plugins enable bindable-gate
 ```
 
@@ -48,8 +48,8 @@ openclaw plugins enable bindable-gate
 Download the file as in the Download tab, then run these on the host (the sandbox here is named `my-assistant`):
 
 ```bash
-nemoclaw my-assistant upload ./bindable-ai-gate-openclaw-0.1.0.tgz /sandbox/bindable-ai-gate-openclaw-0.1.0.tgz
-nemoclaw my-assistant exec --no-stdin --no-tty -- openclaw plugins install /sandbox/bindable-ai-gate-openclaw-0.1.0.tgz --force --accept-capabilities
+nemoclaw my-assistant upload ./bindable-ai-gate-openclaw-0.1.1.tgz /sandbox/bindable-ai-gate-openclaw-0.1.1.tgz
+nemoclaw my-assistant exec --no-stdin --no-tty -- openclaw plugins install /sandbox/bindable-ai-gate-openclaw-0.1.1.tgz --force --accept-capabilities
 nemoclaw my-assistant exec --no-stdin --no-tty -- openclaw plugins enable bindable-gate --accept-capabilities
 ```
 

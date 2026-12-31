@@ -42,3 +42,14 @@ def sha256_hex(text: str) -> str:
 def canonical_sha256(value: Any) -> str:
     """Lower-case hex SHA-256 of the canonical JSON of ``value``."""
     return sha256_hex(canonical_json(value))
+
+
+def action_result_digest(result: Any) -> str | None:
+    """What a report carries as ``action_result_digest``: the SHA-256 of the
+    canonical JSON of what the action returned, as the TypeScript core makes it,
+    or ``None`` where ``result`` has no canonical form. Never raises: a report
+    without a digest is still the report."""
+    try:
+        return canonical_sha256(result)
+    except Exception:  # noqa: BLE001 - a result nested too deeply, for one
+        return None

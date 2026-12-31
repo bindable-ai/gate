@@ -36,7 +36,9 @@ function bindable() {
     if (state.down) throw new TypeError("fetch failed");
     const respond = (status: number, value: unknown) =>
       new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
-    if (url.endsWith("/v1/service-status")) return respond(200, { version: "0.10.1" });
+    // Where Gates asked before; an answer that says nothing.
+    if (url.endsWith("/v1/service-status")) return respond(404, { code: "not_found" });
+    if (url.endsWith("/health")) return new Response(null, { status: 200 });
     if (url.endsWith("/v1/account/offline-mode")) return respond(200, { when_unreachable: "automatic" });
     if (url.endsWith("/v1/reviews")) return respond(200, { verdict: "passed", receipt: { receipt_id: RECEIPT_ID, verdict: "passed" } });
     if (url.endsWith("/report")) return respond(201, { trackpoint_id: "tp" });

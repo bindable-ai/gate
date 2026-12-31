@@ -62,7 +62,7 @@ from typing import Any, Final, TextIO
 
 from bindable_gate.contract.signing import signing_notice
 from bindable_gate.hooks.config import ConfigError, HookConfig
-from bindable_gate.hooks.core import Call, Deny, HookGate
+from bindable_gate.hooks.core import UNMATCHED, Call, Deny, HookGate
 from bindable_gate.library.payload import named_fields
 
 CLI: Final[str] = "copilot-cli"
@@ -257,7 +257,7 @@ def handle(event: Mapping[str, Any], gate: HookGate, configured: str | None = No
         except ValueError:
             found = None
         # No match is reported as a gap by the core: no Receipt was kept for it.
-        gate.after(Call(cli=CLI, tool_name=tool_name, tool_use_id=found or f"unmatched-{uuid.uuid4().hex}",
+        gate.after(Call(cli=CLI, tool_name=tool_name, tool_use_id=found or f"{UNMATCHED}{uuid.uuid4().hex}",
                         session_id=session))
     elif name in ("agentStop", "sessionEnd"):
         gate.sweep(session)

@@ -214,7 +214,9 @@ def _offline(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
                          else ", stopped: nobody accepted within 10 minutes" if agent.stopped(now)
                          else ", waiting for bindable-gate offline accept" if agent.waiting else "")
             out.write(f"{line}; {offline.counted(agent.records)} ({offline.NOT_REVIEWED.lower()}), "
-                      f"{agent.pending} not yet sent.\n")
+                      f"{agent.pending} not yet sent"
+                      + (f", {agent.refused} refused by Bindable and kept on this machine" if agent.refused else "")
+                      + ".\n")
         return 0
     chosen = [a for a in found if args.agent_id in (None, a.agent_id) and a.records]
     if len(chosen) != 1:

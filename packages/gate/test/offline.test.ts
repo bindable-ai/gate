@@ -25,11 +25,12 @@ import {
   offlineAgents,
   readConfig,
   reconnectedMessage,
+  refusedMessage,
   verifyRecords,
   type FetchLike,
   type ToolCall,
 } from "../src/index.js";
-import { ACCEPTED_BY_LIMIT } from "../src/offline.js";
+import { ACCEPTED_BY_LIMIT, clientInstance, clientName } from "../src/offline.js";
 import { AGENT_DID, KEY_ID, RECEIPT_ID, connectedEnv, memoryLogger, p256KeyFile } from "./helpers.js";
 import { keepOfflineSetting } from "./setup.js";
 
@@ -41,11 +42,13 @@ interface Seen {
 }
 
 /** A made-up Bindable that can go down. */
-function bindable(options: { setting?: string; verdict?: string } = {}) {
+function bindable(options: { setting?: string; verdict?: string; refusesChain?: boolean } = {}) {
   const state = {
     down: false,
     reviewStatus: 200,
     uploadStatuses: [] as number[],
+    /** The `code` a refused upload carries, as Bindable's refusals do. */
+    uploadCode: "refused_here",
     seen: [] as Seen[],
   };
   const fetch: FetchLike = async (url, init) => {
@@ -54,7 +57,9 @@ function bindable(options: { setting?: string; verdict?: string } = {}) {
     if (state.down) throw new TypeError("fetch failed");
     const respond = (status: number, value: unknown) =>
       new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
-    if (url.endsWith("/v1/service-status")) return respond(200, { version: "0.10.1" });
+    // Where Gates asked before; an answer that says nothing.
+    if (url.endsWith("/v1/service-status")) return respond(404, { code: "not_found" });
+    if (url.endsWith("/health")) return new Response(null, { status: 200 });
     if (url.endsWith("/v1/account/offline-mode")) {
       return options.setting ? respond(200, { when_unreachable: options.setting }) : respond(404, { code: "not_found" });
     }
@@ -64,7 +69,12 @@ function bindable(options: { setting?: string; verdict?: string } = {}) {
       return respond(200, { verdict, receipt: { receipt_id: RECEIPT_ID, verdict } });
     }
     if (url.endsWith("/report")) return respond(201, { trackpoint_id: "tp" });
-    if (url.endsWith("/offline-records")) return respond(state.uploadStatuses.shift() ?? 201, {});
+    if (url.endsWith("/offline-records")) {
+      // Bindable before chains had names takes no member it does not know.
+      if (options.refusesChain && body && "chain" in body) return respond(400, { code: "request_invalid", field: "body.chain" });
+      const status = state.uploadStatuses.shift() ?? 201;
+      return respond(status, status < 300 ? {} : { code: state.uploadCode, message: "nothing was stored" });
+    }
     throw new Error(`offline mode called ${url}`);
   };
   const count = (suffix: string) => state.seen.filter((s) => s.url.endsWith(suffix) && s.answered).length;
@@ -77,7 +87,7 @@ function gateWith(fetch: FetchLike, extra: Record<string, string> = {}) {
   return { gate, lines };
 }
 
-const said = (lines: string[]) => lines.filter((l) => l.startsWith("warn Bindable is")).map((l) => l.slice(5));
+const said = (lines: string[]) => lines.filter((l) => /^warn Bindable (is|refused) /.test(l)).map((l) => l.slice(5));
 
 let n = 0;
 function call(tool = "exec"): ToolCall {
@@ -390,6 +400,179 @@ describe("reconnecting", () => {
     expect(b.state.seen.filter((s) => s.url.endsWith("/offline-records"))).toHaveLength(3);
     expect(records()).toHaveLength(1);
     expect(state().sent).toEqual({ "gate-test": 1 });
+  });
+});
+
+describe("a partial outage: Bindable answers, and reviews fail", () => {
+  it("keeps the acceptance and the outage's start, and says nothing is back", async () => {
+    const b = bindable({ setting: "ask_first" });
+    b.state.reviewStatus = 503;
+    const { gate, lines } = gateWith(b.fetch);
+    await runs(gate, "asks");
+    const since = state().offline_since;
+    await acceptOffline(AGENT_DID, { by: "person@this-machine" });
+    expect(await runs(gate, "one")).toEqual({ outcome: "released", offline: true });
+    for (const tool of ["two", "three"]) {
+      probeIsDue();
+      expect(await runs(gate, tool)).toEqual({ outcome: "released", offline: true });
+    }
+    expect(b.count("/health")).toBe(2);
+    expect(b.count("/v1/reviews")).toBe(3);
+    expect(state()).toMatchObject({ offline: true, offline_since: since, accepted_by: "person@this-machine" });
+    expect(new Set(records().map((r) => r.offline_since))).toEqual(new Set([since]));
+    expect(said(lines).some((l) => l.includes("reviewed again"))).toBe(false);
+    expect(b.count("/offline-records")).toBe(0);
+    b.state.reviewStatus = 200;
+    probeIsDue();
+    expect(await runs(gate, "four")).toEqual({ outcome: "released", receiptId: RECEIPT_ID });
+    expect(said(lines).at(-1)).toBe(reconnectedMessage(3));
+  });
+
+  it("does not restart the 10 minutes", async () => {
+    const b = bindable({ setting: "ask_first" });
+    b.state.reviewStatus = 503;
+    const { gate } = gateWith(b.fetch);
+    await runs(gate, "asks");
+    outageBegan(601);
+    probeIsDue();
+    expect(await runs(gate, "late")).toMatchObject({ outcome: "blocked", reason: STOPPED_MESSAGE });
+    await expect(acceptOffline(AGENT_DID)).rejects.toThrow("nobody accepted within 10 minutes");
+  });
+
+  it("ends when Bindable answers the review with a refusal, which never runs unreviewed", async () => {
+    const b = bindable({ setting: "automatic" });
+    await runs(gateWith(b.fetch).gate, "warm_up");
+    b.state.reviewStatus = 503;
+    const { gate } = gateWith(b.fetch);
+    await runs(gate, "one");
+    b.state.reviewStatus = 403;
+    probeIsDue();
+    expect((await runs(gate, "refused")).outcome).toBe("blocked");
+    expect((await runs(gate, "refused_again")).outcome).toBe("blocked");
+    expect(state().offline).toBe(false);
+  });
+});
+
+describe("an upload Bindable refuses for good", () => {
+  it("is told once, and the next outage's records are sent", async () => {
+    const b = bindable({ setting: "automatic" });
+    b.state.uploadStatuses = [422];
+    b.state.uploadCode = "offline_times_out_of_order";
+    const { gate, lines } = gateWith(b.fetch);
+    await runs(gate, "warm_up");
+    const outage = async (tool: string) => {
+      b.state.down = true;
+      await runs(gate, tool);
+      b.state.down = false;
+      probeIsDue();
+      await runs(gate, `after_${tool}`);
+    };
+    await outage("one");
+    expect(said(lines).slice(-2)).toEqual([reconnectedMessage(0), refusedMessage(1, ["offline_times_out_of_order"], folder())]);
+    const told = lines.filter((l) => l.includes("refused")).length;
+    await runs(gate, "quiet");
+    expect(lines.filter((l) => l.includes("refused"))).toHaveLength(told);
+    await outage("two");
+    const uploads = b.state.seen.filter((s) => s.url.endsWith("/offline-records"));
+    expect(uploads.map((u) => (u.body!.records as { tool: string }[]).map((r) => r.tool))).toEqual([["one"], ["two"]]);
+    expect((uploads[1]!.body!.records as Record<string, unknown>[])[0]!.previous_hash).toBe("0".repeat(64));
+    expect(said(lines).at(-1)).toBe(reconnectedMessage(1));
+    expect(offlineAgents()).toMatchObject([{ records: 1, pending: 0, refused: 1 }]);
+  });
+
+  it("does not hold back records that were already waiting behind it", async () => {
+    const key = p256KeyFile();
+    const b = bindable({ setting: "automatic" });
+    b.state.uploadStatuses = [503, 422];
+    b.state.uploadCode = "offline_chain_broken";
+    const { gate, lines } = gateWith(b.fetch, { BINDABLE_AGENT_KEY_FILE: key.path, BINDABLE_AGENT_KEY_ID: KEY_ID });
+    await runs(gate, "warm_up");
+    b.state.down = true;
+    await runs(gate, "one");
+    b.state.down = false;
+    probeIsDue();
+    await runs(gate, "between");
+    b.state.down = true;
+    await runs(gate, "two");
+    const before = records()[1]!;
+    b.state.down = false;
+    probeIsDue();
+    await runs(gate, "back");
+    const sent = b.state.seen.filter((s) => s.url.endsWith("/offline-records")).at(-1)!.body!.records as Record<string, unknown>[];
+    expect(sent.map((r) => r.tool)).toEqual(["two"]);
+    expect(sent[0]!.previous_hash).toBe("0".repeat(64));
+    for (const name of ["id", "params_digest", "result_digest", "started_at", "finished_at", "offline_since"]) expect(sent[0]![name]).toEqual(before[name]);
+    expect(verifyRecords(chainPath(), key.publicKey)).toEqual({ ok: true, records: 1 });
+    expect(said(lines).at(-2)).toBe(reconnectedMessage(1));
+  });
+});
+
+describe("the chain's name", () => {
+  const INSTANCE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const uploads = (b: ReturnType<typeof bindable>) =>
+    b.state.seen.filter((s) => s.url.endsWith("/offline-records")).map((s) => s.body as Record<string, unknown>);
+  async function outage(b: ReturnType<typeof bindable>, gate: Gate, tool: string) {
+    b.state.down = true;
+    await runs(gate, tool);
+    b.state.down = false;
+    probeIsDue();
+    await runs(gate, `after_${tool}`);
+  }
+
+  it("is on every upload, the same for this Gate every time", async () => {
+    const b = bindable({ setting: "automatic" });
+    for (const tool of ["one", "two"]) {
+      const { gate } = gateWith(b.fetch);
+      await runs(gate, "warm_up");
+      await outage(b, gate, tool);
+    }
+    const [first, second] = uploads(b);
+    expect(first!.chain).toEqual({ client: "gate-test", instance: expect.stringMatching(INSTANCE) });
+    expect(second!.chain).toEqual(first!.chain);
+    for (const record of records()) expect(record).not.toHaveProperty("chain");
+    expect(state().sent).toEqual({ "gate-test": 2 });
+  });
+
+  it("is left out for a Bindable that does not know it, which then takes the records as before", async () => {
+    const b = bindable({ setting: "automatic", refusesChain: true });
+    const { gate, lines } = gateWith(b.fetch);
+    await runs(gate, "warm_up");
+    await outage(b, gate, "one");
+    const [named, unnamed] = uploads(b);
+    expect(uploads(b)).toHaveLength(2);
+    const { chain, ...rest } = named!;
+    expect(chain).toBeDefined();
+    expect(unnamed).toEqual(rest);
+    expect(offlineAgents()).toMatchObject([{ records: 1, pending: 0, refused: 0 }]);
+    expect(said(lines).at(-1)).toBe(reconnectedMessage(1));
+  });
+
+  it("refused for want of authority stops the records, keeps them and says why", async () => {
+    const b = bindable({ setting: "automatic" });
+    b.state.uploadStatuses = [403];
+    b.state.uploadCode = "offline_chain_not_authorized";
+    const { gate, lines } = gateWith(b.fetch);
+    await runs(gate, "warm_up");
+    await outage(b, gate, "one");
+    probeIsDue();
+    await runs(gate, "later");
+    expect(uploads(b)).toHaveLength(1);
+    expect(offlineAgents()).toMatchObject([{ records: 0, pending: 0, refused: 1 }]);
+    expect(said(lines).at(-1)).toBe(refusedMessage(1, ["offline_chain_not_authorized"], folder()));
+    expect(said(lines).at(-1)).toMatch(/authority for this agent was revoked: later records are refused too/);
+  });
+
+  it("is always one Bindable takes, and one instance however many ask at once", async () => {
+    for (const [chain, name] of [["gate-openclaw", "gate-openclaw"], ["My Agent!", "my-agent-"], ["_x", "x"], ["", "gate"], ["a".repeat(80), "a".repeat(64)]] as const) {
+      expect(clientName(chain)).toBe(name);
+    }
+    const root = process.env.BINDABLE_OFFLINE_DIR as string;
+    const found = await Promise.all(Array.from({ length: 20 }, () => clientInstance(root, "gate-openclaw")));
+    expect(new Set(found).size).toBe(1);
+    expect(found[0]).toMatch(INSTANCE);
+    expect(await clientInstance(root, "other")).not.toBe(found[0]);
+    writeFileSync(join(root, "instances.json"), "not json");
+    expect(await clientInstance(root, "gate-openclaw")).toMatch(INSTANCE);
   });
 });
 

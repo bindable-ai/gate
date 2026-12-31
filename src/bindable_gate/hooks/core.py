@@ -14,6 +14,12 @@ the core's answer into what that CLI understands. The core knows no CLI.
 - :meth:`HookGate.sweep` does the same for every call of a session still
   waiting, when the CLI says the session's turn or the session has ended.
 
+A CALL THAT RAN IS NEVER REPORTED ``blocked``. :meth:`HookGate.after` marks the
+kept call as run before it reports anything, so a report that fails, times out
+or is cut off is sent again by the next sweep as the same ``released`` report.
+Where it cannot be told which of several kept calls ran, none is reported and
+each is a gap.
+
 FAIL-CLOSED. :meth:`before` answers within its own deadline, set under the
 CLI's hook timeout, and every error becomes a :class:`Deny` with one plain
 sentence. A CLI that lets a tool through when its hook times out or crashes
@@ -45,6 +51,7 @@ answer, for the adapter to show the way its CLI shows it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -139,6 +146,14 @@ class Report:
     outcome: str | None
     recorded: bool
     detail: str = ""
+
+
+#: How an adapter's call id starts when a call ran and matched none kept.
+UNMATCHED: Final[str] = "unmatched-"
+#: In a kept call: when it ran. From then on it is only ever ``released``.
+RAN_AT: Final[str] = "ran_at"
+#: In a kept call: it may have run, and the hook cannot tell.
+UNSURE: Final[str] = "may_have_run"
 
 
 class _Timeout(Exception):
@@ -334,30 +349,49 @@ class HookGate:
     # ─── After ─────────────────────────────────────────────────────────
 
     def after(self, call: Call) -> Report:
-        """Report ``released`` for a call that ran, or failed while running."""
+        """Report ``released`` for a call that ran, or failed while running.
+        One whose report fails stays kept, for :meth:`sweep` to send again."""
         return self._settle(call, "released")
 
     def withheld(self, call: Call) -> Report:
-        """Report ``blocked`` for a released call the CLI did not run."""
+        """Report ``blocked`` for a released call the CLI did not run. One
+        that :meth:`after` said ran is reported ``released`` all the same."""
         return self._settle(call, "blocked")
 
     def sweep(self, session_id: str) -> list[Report]:
-        """Report ``blocked`` for every call of the session still waiting.
+        """Report ``blocked`` for every call of the session still waiting, and
+        send again the ``released`` report of every one that ran.
 
         A call still waiting when the CLI ends the turn or the session never
         ran: the CLI refused it at its permission prompt, or the person stopped
-        it, and the CLI sends no event for either.
+        it, and the CLI sends no event for either. Once Bindable gives one
+        ``released`` report no answer, the others wait for the next sweep.
         """
         folder = self._session_dir(session_id)
         if not folder.is_dir():
             return []
         reports: list[Report] = []
+        unanswered = False
         for path in sorted(folder.glob("*.json")):
-            reports.append(self._settle(
+            ran = bool((_read(path) or {}).get(RAN_AT))
+            if ran and unanswered:
+                continue
+            report = self._settle(
                 Call(cli=self.cli, tool_name="", tool_use_id=path.stem, session_id=session_id),
                 "blocked",
-            ))
+            )
+            unanswered = unanswered or (ran and not report.recorded and path.is_file())
+            reports.append(report)
         return reports
+
+    def _unsure(self, call: Call) -> None:
+        """A call ran and matched none kept. Any kept call of that tool may be
+        the one, so none of them may be reported ``blocked``."""
+        for path in self._session_dir(call.session_id).glob("*.json"):
+            record = _read(path)
+            if record is None or record.get(RAN_AT) or record.get("tool_name") != call.tool_name:
+                continue
+            _mark(path, {**record, UNSURE: True})
 
     def _settle(self, call: Call, outcome: str) -> Report:
         if self._track is not None:
@@ -367,16 +401,32 @@ class HookGate:
             path = self._state_path(call.session_id, call.tool_use_id)
             if not path.is_file():
                 if outcome == "released":
+                    if call.tool_use_id.startswith(UNMATCHED):
+                        self._unsure(call)
                     self._gap(call, None, "no Receipt was kept for this call")
                     return Report(None, outcome, False, "no Receipt was kept for this call")
                 return Report(None, outcome, False, "no Receipt was waiting")
             record = json.loads(path.read_text(encoding="utf-8"))
+            receipt = record.get("receipt") or {}
+            receipt_id = str(receipt.get("receipt_id") or "") or None
+            if outcome == "blocked" and record.get(UNSURE):
+                path.unlink(missing_ok=True)
+                detail = "another call of this tool ran and matched none kept, so the hook cannot tell whether it ran"
+                self._gap(Call(call.cli, str(record.get("tool_name") or ""), call.tool_use_id, {}, call.session_id),
+                          receipt_id, detail)
+                return Report(receipt_id, None, False, detail)
             if isinstance(record.get("offline"), Mapping):
                 return self._settle_offline(call, outcome, path, record)
-            receipt = record["receipt"]
-            receipt_id = str(receipt.get("receipt_id") or "") or None
             tool = call.tool_name or str(record.get("tool_name") or "")
             call = Call(call.cli, tool, call.tool_use_id, {}, call.session_id)
+            if record.get(RAN_AT):
+                outcome = "released"
+            elif outcome == "released":
+                # Before anything is sent: whatever happens next, it ran.
+                record = {**record, RAN_AT: _enforced_at(receipt), "gate_version": self.gate_version}
+                _mark(path, record)
+            enforced_at = str(record.get(RAN_AT) or _enforced_at(receipt))
+            gate_version = str(record.get("gate_version") or self.gate_version)
 
             def deliver() -> Report:
                 with self._gate() as gate:
@@ -384,9 +434,9 @@ class HookGate:
                         receipt,
                         outcome=outcome,
                         proposed_at=record["proposed_at"],
-                        enforced_at=_enforced_at(receipt),
+                        enforced_at=enforced_at,
                         gate_kind=REPORT_GATE_KIND,
-                        gate_version=self.gate_version,
+                        gate_version=gate_version,
                     )
                 return Report(receipt_id, outcome, True)
 
@@ -397,6 +447,11 @@ class HookGate:
             detail = f"the report did not finish within {self.deadline_seconds:g} seconds"
         except Exception as error:  # noqa: BLE001 - a report never blocks
             detail = f"{type(error).__name__}: {error}"
+            status = getattr(error, "status", None)
+            if outcome == "released" and isinstance(status, int) and 400 <= status < 500 and status not in (401, 429):
+                # Refused, and the same report would be refused again.
+                with contextlib.suppress(OSError):
+                    path.unlink(missing_ok=True)
         self._gap(call, receipt_id, detail)
         return Report(receipt_id, outcome, False, detail)
 
@@ -574,6 +629,24 @@ def _write_private(path: Path, record: Mapping[str, Any]) -> None:
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         json.dump(record, handle)
     os.replace(temporary, path)
+
+
+def _read(path: Path) -> dict[str, Any] | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _mark(path: Path, record: Mapping[str, Any]) -> None:
+    """Keep ``record`` at ``path``, or keep nothing: a mark that cannot be
+    written must not leave the call there for a sweep to report ``blocked``."""
+    try:
+        _write_private(path, record)
+    except OSError:
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
 
 
 def _now() -> str:

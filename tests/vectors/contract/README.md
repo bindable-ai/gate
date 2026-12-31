@@ -51,3 +51,10 @@ key made for the vector, whose public half is in `contract-vectors.json`
 under `offline_records`. Each suite verifies both chains with
 `verify_records` / `verifyRecords`, and the Python suite checks the two sides
 write the same fields.
+
+## `action-results.json`
+
+What a tool returned, as the JSON text that arrives, with its canonical JSON and
+the digest a report carries as `action_result_digest`. Both suites give the same
+canonical JSON and the same digest for every case, and neither gives a digest
+for those under `no_digest`.
